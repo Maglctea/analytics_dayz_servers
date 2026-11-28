@@ -15,6 +15,19 @@ from dayz.infrastructure.db.core import create_engine, create_session_factory
 from dayz.infrastructure.db.models.server import PVEServer, PVPServer
 
 
+def parse_invite(url: str) -> str:
+    # Older cards sometimes prepended discord.gg to an already complete invite.
+    while url.startswith('https://discord.gg/https://'):
+        url = url.removeprefix('https://discord.gg/')
+    invite = urlsplit(url)
+    parts = invite.path.strip('/').split('/')
+    if invite.hostname == 'discord.gg' and len(parts) == 1:
+        return parts[0]
+    if invite.hostname in {'discord.com', 'discordapp.com'} and len(parts) == 2 and parts[0] == 'invite':
+        return parts[1]
+    raise ValueError('invalid Discord invite')
+
+
 def parse_card(message: discord.Message, guild_id: int) -> dict:
     embed = message.embeds[0]
     fields = {field.name: field.value for field in embed.fields}
@@ -42,13 +55,6 @@ def parse_card(message: discord.Message, guild_id: int) -> dict:
             or len(parts) not in {3, 4} or parts[:2] != ['channels', str(guild_id)]):
         raise ValueError('invalid review link')
 
-    invite = urlsplit(embed.author.url or '')
-    invite_parts = invite.path.strip('/').split('/')
-    if not (invite.hostname == 'discord.gg' and len(invite_parts) == 1 or
-            invite.hostname in {'discord.com', 'discordapp.com'} and invite_parts[:1] == ['invite']
-            and len(invite_parts) == 2):
-        raise ValueError('invalid Discord invite')
-
     card = {
         'name': embed.title,
         'address': address,
@@ -56,7 +62,7 @@ def parse_card(message: discord.Message, guild_id: int) -> dict:
         'mode': fields['Режим'],
         'registration_type': fields['Регистрация'],
         'description': embed.description,
-        'invite_code': invite_parts[-1],
+        'invite_code': parse_invite(embed.author.url or ''),
         'banner_url': embed.image.url,
         'message_id': message.id,
         'forum_id': int(parts[2]),
