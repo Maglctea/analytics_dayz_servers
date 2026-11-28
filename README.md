@@ -23,11 +23,18 @@ GitHub Actions deploys `main` to the checkout at `COMPOSE_FOLDER_PATH` using
 `REMOTE_SERVER_HOST`, `REMOTE_SERVER_USERNAME`, `REMOTE_SERVER_HOST_KEY`
 and the `SERVER_SSH_PRIVATE_KEY` secret. The workflow builds the application
 image on the VPS and can also be run manually.
-The admin panel and Grafana listen on VPS loopback. Use
-`ssh -N -L 8100:127.0.0.1:8100 -L 3000:127.0.0.1:3000 dayz` and open
-<http://localhost:8100> or <http://localhost:3000>. To enable monitoring on a
-deployment, set `COMPOSE_PROFILES=monitoring` and `GRAFANA_PASSWORD` in the
-server's `.env` before starting Compose.
+
+On the VPS, Caddy exposes the admin panel at <https://159.194.236.29/login>
+and Grafana at <https://159.194.236.29/grafana/>. Compose publishes the upstream
+ports on loopback for Caddy. The host service and its configuration are in
+`deploy/caddy/`; install them as `/etc/systemd/system/dayz-caddy.service` and
+`/etc/dayz-caddy/Caddyfile`, with `DAYZ_PUBLIC_IP` in `/etc/dayz-caddy.env`.
+Caddy runs as `dayz-caddy`, requires inbound TCP ports 80 and 443, and renews
+the Let's Encrypt IP certificate automatically.
+
+For this deployment, set `COMPOSE_PROFILES=monitoring`, `GRAFANA_PASSWORD`,
+`GRAFANA_ROOT_URL=https://159.194.236.29/grafana/`, `API_SECURE_COOKIES=true`,
+and `API_FORWARDED_ALLOW_IPS` (the Compose network gateway IP) in the VPS `.env`.
 
 On a fresh database, restore existing Discord cards before starting the bot:
 

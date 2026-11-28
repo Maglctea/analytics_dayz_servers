@@ -65,7 +65,7 @@ async def setup_admin_app(
         templates_dir=templates_dir,
         i18n_config=I18nConfig(default_locale="ru"),
         auth_provider=AdminAuthProvider(container=container),
-        debug=True,
+        debug=config.api_config.debug,
         base_url='',
     )
     admin.mount_to(app)
@@ -82,7 +82,11 @@ def init_api(
         title="User service",
         version="1.0.0"
     )
-    app.add_middleware(SessionMiddleware, secret_key=auth_config.secret_key)
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=auth_config.secret_key,
+        https_only=api_config.secure_cookies,
+    )
     return app
 
 
@@ -95,6 +99,7 @@ async def run_api(
         host=api_config.host,
         port=api_config.port,
         reload=api_config.debug,
+        forwarded_allow_ips=api_config.forwarded_allow_ips,
     )
     server = uvicorn.Server(config)
     logger.info("Running API")
