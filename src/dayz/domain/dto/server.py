@@ -5,8 +5,8 @@ from dataclasses import dataclass
 class BaseServerDTO:
     id: int
     name: str
-    address: str
-    port: int
+    address: str | None
+    port: int | None
     query_port: int | None
     mode: str
     registration_type: str

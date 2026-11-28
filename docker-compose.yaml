@@ -4,20 +4,26 @@ services:
       context: .
       dockerfile: deploy/app/Dockerfile
     working_dir: /app/
-    command: sh -c "alembic upgrade head && cd src && python -m dayz.presentation.bot.main"
+    command: sh -c "rm -f /tmp/dayz-bot-ready && alembic upgrade head && cd src && exec python -m dayz.presentation.bot.main"
     env_file:
       - .env
     depends_on:
-      - db
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
     volumes:
-      - .:/app
       - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
+    healthcheck:
+      test: ["CMD", "test", "-f", "/tmp/dayz-bot-ready"]
+      interval: 5s
+      timeout: 3s
+      retries: 12
     restart: always
 
   db:
-    image: postgres:latest
-    command: postgres -c 'max_connections=999'
+    image: postgres:18
     environment:
       POSTGRES_USER: ${DB_USER}
       POSTGRES_PASSWORD: ${DB_PASSWORD}
@@ -25,8 +31,6 @@ services:
     volumes:
       - postgresql-data:/var/lib/postgresql
     restart: always
-    ports:
-      - "5433:5432"
     healthcheck:
       test: [ "CMD-SHELL", "pg_isready -d $${POSTGRES_DB} -U $${POSTGRES_USER}"]
       interval: 5s
@@ -42,32 +46,39 @@ services:
     env_file:
       - .env
     depends_on:
-      - db
-      - bot
+      bot:
+        condition: service_healthy
     volumes:
-      - .:/app
       - /etc/timezone:/etc/timezone:ro
       - /etc/localtime:/etc/localtime:ro
     restart: always
     ports:
-      - "8100:8100"
+      - "127.0.0.1:8100:8100"
+    healthcheck:
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8100/login', timeout=3)"]
+      interval: 5s
+      timeout: 4s
+      retries: 12
 
   rabbitmq:
     image: rabbitmq:3.10.7-management
     environment:
       - RABBITMQ_DEFAULT_USER=${BROKER_USER}
       - RABBITMQ_DEFAULT_PASS=${BROKER_PASSWORD}
-    ports:
-      - 15672:15672
-      - 5672:5672
     volumes:
       - ./rabbitmq:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
+      timeout: 8s
+      retries: 6
     restart: always
 
   grafana:
+    profiles: [monitoring]
     image: grafana/grafana
     ports:
-      - 3000:3000
+      - 127.0.0.1:3000:3000
     environment:
       - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_PASSWORD:-admin}
       - GF_SECURITY_ADMIN_USER=${GRAFANA_ADMIN_USER:-admin}
@@ -79,6 +90,7 @@ services:
     restart: unless-stopped
 
   loki:
+    profiles: [monitoring]
     image: grafana/loki:latest
     expose:
       - 3100
@@ -87,6 +99,7 @@ services:
     command: -config.file=/etc/loki/config.yaml
 
   alloy:
+      profiles: [monitoring]
       image: grafana/alloy:latest
       volumes:
         - ./deploy/alloy/config.alloy:/etc/alloy/config.alloy

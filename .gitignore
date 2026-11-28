@@ -18,6 +18,7 @@ venv
 /static
 .vscode
 .env
+/delme.py
 /data
 /dump
 /log

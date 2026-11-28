@@ -4,30 +4,46 @@ on:
   push:
     branches:
       - main
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: dayz-production
+  cancel-in-progress: false
 
 env:
   REMOTE_SERVER_HOST: ${{ vars.REMOTE_SERVER_HOST }}
   REMOTE_SERVER_USERNAME: ${{ vars.REMOTE_SERVER_USERNAME }}
   COMPOSE_FOLDER_PATH: ${{ vars.COMPOSE_FOLDER_PATH }}
+  DEPLOY_SHA: ${{ github.sha }}
 
 jobs:  
   deployment:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v2
-
       - name: Deploy to remote server
-        uses: appleboy/ssh-action@master
+        uses: appleboy/ssh-action@v1.2.2
         with:
           host: ${{ env.REMOTE_SERVER_HOST }}
           username: ${{ env.REMOTE_SERVER_USERNAME }}
           key: ${{ secrets.SERVER_SSH_PRIVATE_KEY }}
+          fingerprint: ${{ vars.REMOTE_SERVER_FINGERPRINT }}
+          envs: COMPOSE_FOLDER_PATH,DEPLOY_SHA
+          command_timeout: 20m
           script: |
-            cd ${{ env.COMPOSE_FOLDER_PATH }}
-            git pull
-            docker-compose up --build -d
-
-      - name: Rollback commit on error
-        if: failure()
-        run: echo "Deployment failed - check logs above"
+            set -eu
+            cd "$COMPOSE_FOLDER_PATH"
+            git fetch origin main
+            if [ "$(git rev-parse origin/main)" != "$DEPLOY_SHA" ]; then
+              echo "A newer main commit is queued; skipping $DEPLOY_SHA"
+              exit 0
+            fi
+            git merge --ff-only "$DEPLOY_SHA"
+            test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
+            docker compose config --quiet
+            docker compose up --build --detach --wait --wait-timeout 180
+            docker compose ps
+            echo "Deployed $DEPLOY_SHA"

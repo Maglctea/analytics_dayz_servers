@@ -85,11 +85,8 @@ async def build_embed(
             value=f'{"🟢" if server_banner_info.status[1] == "n" else "🔴"} {server_banner_info.status} {server_banner_info.players}/{server_banner_info.max_players}',
             inline=True
         )
-    embed.add_field(
-        name=f':link: {server_info.address}:{server_info.port}',
-        value='\u200b',  # Невидимое значение, чтобы создать отступ
-        inline=False
-    )
+    if server_info.address and server_info.port:
+        embed.add_field(name=f':link: {server_info.address}:{server_info.port}', value='\u200b', inline=False)
 
     if rating_icon_file:
         embed.set_thumbnail(url=rating_icon_file.uri)
@@ -140,11 +137,8 @@ async def bulid_top_embed(
             inline=True
         )
 
-    embed.add_field(
-        name=f':link: {server_info.address}:{server_info.port}',
-        value='\u200b',  # Невидимое значение, чтобы создать отступ
-        inline=False
-    )
+    if server_info.address and server_info.port:
+        embed.add_field(name=f':link: {server_info.address}:{server_info.port}', value='\u200b', inline=False)
 
     embed.set_thumbnail(url=f'http://fb79092i.beget.tech/SDCScores/{float(rating)}')
 

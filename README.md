@@ -9,13 +9,38 @@
 
 <hr/>
 
-## Start bot
+## Deploy and restore
 
-For start bot use this command:
+Copy `.env` to the deployment checkout on the VPS, restrict it to mode `600`,
+and set `DB_HOST=db`, `DB_PORT=5432`, `BROKER_HOST=rabbitmq` and
+`STORAGE_MEDIA_FOLDER=/app/media`. Start the application with:
 
 ```bash
-docker-compose up --env-file .env -d
+docker compose up --build --detach --wait
 ```
+
+GitHub Actions deploys `main` to the checkout at `COMPOSE_FOLDER_PATH` using
+`REMOTE_SERVER_HOST`, `REMOTE_SERVER_USERNAME`, `REMOTE_SERVER_FINGERPRINT`
+and the `SERVER_SSH_PRIVATE_KEY` secret. The workflow can also be run manually.
+The admin panel listens on VPS loopback; use `ssh -L 8100:127.0.0.1:8100 dayz`
+and open <http://localhost:8100>. Monitoring is available through the optional
+`monitoring` Compose profile.
+
+On a fresh database, restore existing Discord cards before starting the bot:
+
+```bash
+docker compose up -d --wait db rabbitmq
+docker compose build bot
+docker compose run --rm --no-deps bot alembic upgrade head
+docker compose run --rm --no-deps -w /app/src bot python -m dayz.application.restore_servers check
+docker compose run --rm --no-deps -w /app/src bot python -m dayz.application.restore_servers import
+docker compose run --rm --no-deps -w /app/src bot python -m dayz.application.restore_servers discover-ports
+docker compose up --build --detach --wait
+```
+
+`import` preserves existing message and forum IDs; it is safe to rerun. The
+port lookup checks common DayZ A2S ports for cards without a confirmed query
+port. Cards with no unique match stay in the database without live status.
 
 ## Contacts
 <hr/>

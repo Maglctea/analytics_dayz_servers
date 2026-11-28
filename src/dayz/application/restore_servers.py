@@ -1,0 +1,176 @@
+"""Restore existing Discord cards without publishing messages or broker events."""
+
+import argparse
+import asyncio
+import re
+from collections import Counter
+from urllib.parse import urlsplit
+
+import a2s
+import discord
+from sqlalchemy import select, text
+
+from dayz.config import BotConfig, DBConfig
+from dayz.infrastructure.db.core import create_engine, create_session_factory
+from dayz.infrastructure.db.models.server import PVEServer, PVPServer
+
+
+def parse_card(message: discord.Message, guild_id: int) -> dict:
+    embed = message.embeds[0]
+    fields = {field.name: field.value for field in embed.fields}
+    endpoint = next((field for field in fields if field.startswith(':link:')), None)
+    address, port = None, None
+    if endpoint:
+        address, separator, port_text = endpoint.removeprefix(':link:').strip().rpartition(':')
+        if not separator or not address or not port_text.isascii() or not port_text.isdecimal():
+            raise ValueError('invalid game endpoint')
+        port = int(port_text)
+        if not 1 <= port <= 65535:
+            raise ValueError('invalid game port')
+
+    review_links = [
+        urlsplit(button.url)
+        for row in message.components
+        for button in row.children
+        if getattr(button, 'label', None) == 'Отзывы сервера' and getattr(button, 'url', None)
+    ]
+    if len(review_links) != 1:
+        raise ValueError('expected one review link')
+    review = review_links[0]
+    parts = review.path.strip('/').split('/')
+    if (review.scheme != 'https' or review.hostname not in {'discord.com', 'discordapp.com'}
+            or len(parts) not in {3, 4} or parts[:2] != ['channels', str(guild_id)]):
+        raise ValueError('invalid review link')
+
+    invite = urlsplit(embed.author.url or '')
+    invite_parts = invite.path.strip('/').split('/')
+    if not (invite.hostname == 'discord.gg' and len(invite_parts) == 1 or
+            invite.hostname in {'discord.com', 'discordapp.com'} and invite_parts[:1] == ['invite']
+            and len(invite_parts) == 2):
+        raise ValueError('invalid Discord invite')
+
+    card = {
+        'name': embed.title,
+        'address': address,
+        'port': port,
+        'mode': fields['Режим'],
+        'registration_type': fields['Регистрация'],
+        'description': embed.description,
+        'invite_code': invite_parts[-1],
+        'banner_url': embed.image.url,
+        'message_id': message.id,
+        'forum_id': int(parts[2]),
+    }
+    if not all(value for key, value in card.items() if key not in {'address', 'port'}):
+        raise ValueError('missing required card data')
+    return card
+
+
+async def read_cards(config: BotConfig) -> dict:
+    batches = {}
+    async with discord.Client(intents=discord.Intents.none()) as client:
+        await client.login(config.bot_token)
+        for model, channel_id in ((PVPServer, config.pvp_channel_embeds_id),
+                                   (PVEServer, config.pve_channel_embeds_id)):
+            channel = await client.fetch_channel(channel_id)
+            if not isinstance(channel, discord.TextChannel) or channel.guild.id != config.guild_id:
+                raise ValueError(f'Unexpected card channel: {channel_id}')
+            cards = []
+            async for message in channel.history(limit=None):
+                if message.author.id != client.user.id or not message.embeds:
+                    continue
+                try:
+                    cards.append(parse_card(message, config.guild_id))
+                except (KeyError, ValueError, AttributeError) as exc:
+                    raise ValueError(f'Invalid card {message.jump_url}: {exc}') from exc
+            duplicates = [name for name, count in Counter(card['name'] for card in cards).items() if count > 1]
+            if not cards or duplicates:
+                raise ValueError(f'{model.__tablename__}: cards={len(cards)}, duplicate names={duplicates}')
+            print(f'{model.__tablename__}: {len(cards)} cards, '
+                  f'{sum(card["port"] is None for card in cards)} missing game endpoints', flush=True)
+            batches[model] = cards
+    return batches
+
+
+async def import_cards(session_factory, batches: dict) -> None:
+    async with session_factory.begin() as session:
+        await session.execute(text('LOCK TABLE pvp_servers, pve_servers IN SHARE ROW EXCLUSIVE MODE'))
+        for model, cards in batches.items():
+            existing = (await session.scalars(select(model))).all()
+            by_message = {row.message_id: row for row in existing if row.message_id is not None}
+            by_name = {row.name: row for row in existing}
+            inserted = 0
+            for card in cards:
+                row = by_message.get(card['message_id'])
+                if row is not None:
+                    continue
+                if card['name'] in by_name:
+                    raise ValueError(f'{model.__tablename__}: {card["name"]!r} already has a different message ID')
+                session.add(model(**card))
+                inserted += 1
+            print(f'{model.__tablename__}: {inserted} new, {len(cards) - inserted} already imported', flush=True)
+
+
+def normalized_name(name: str) -> str:
+    return re.sub(r'[^\w]+', '', name.casefold())
+
+
+async def discover_port(server, semaphore: asyncio.Semaphore) -> int | None:
+    # A2S answers may belong to another game instance sharing the same address.
+    candidates = dict.fromkeys((server.port, server.port + 1, server.port + 2, server.port + 3, 2305, 27016, 27015))
+    expected = normalized_name(server.name)
+    async with semaphore:
+        matches = []
+        for port in candidates:
+            if not 1 <= port <= 65535:
+                continue
+            try:
+                info = await a2s.ainfo((server.address, port), timeout=1.5)
+            except (TimeoutError, OSError, a2s.BrokenMessageError, a2s.BufferExhaustedError, ValueError):
+                continue
+            if normalized_name(info.server_name) == expected:
+                matches.append(port)
+        return matches[0] if len(matches) == 1 else None
+
+
+async def discover_ports(session_factory) -> None:
+    semaphore = asyncio.Semaphore(8)
+    for model in (PVPServer, PVEServer):
+        async with session_factory() as session:
+            servers = (await session.scalars(select(model).where(
+                model.query_port.is_(None), model.address.is_not(None), model.port.is_not(None)
+            ))).all()
+        ports = await asyncio.gather(*(discover_port(server, semaphore) for server in servers))
+        async with session_factory.begin() as session:
+            for server, port in zip(servers, ports):
+                if port is None:
+                    print(f'{model.__tablename__}: no unique query port for {server.name}', flush=True)
+                    continue
+                row = await session.get(model, server.id, with_for_update=True)
+                if (row and row.query_port is None and
+                        (row.name, row.address, row.port) == (server.name, server.address, server.port)):
+                    row.query_port = port
+                    print(f'{model.__tablename__}: {server.name} query_port={port}', flush=True)
+
+
+async def main(action: str) -> None:
+    if action in {'check', 'import'}:
+        batches = await read_cards(BotConfig())
+        if action == 'check':
+            return
+    config = DBConfig()
+    engine = create_engine(config.full_url, config.echo)
+    try:
+        session_factory = create_session_factory(engine)
+        if action == 'import':
+            await import_cards(session_factory, batches)
+        else:
+            await discover_ports(session_factory)
+    finally:
+        await engine.dispose()
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('action', choices=('check', 'import', 'discover-ports'))
+    asyncio.run(main(parser.parse_args().action))

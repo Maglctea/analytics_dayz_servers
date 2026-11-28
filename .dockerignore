@@ -1,2 +1,9 @@
 venv
 .idea
+.git
+.env
+.env.*
+delme.py
+search.py
+rabbitmq
+**/__pycache__

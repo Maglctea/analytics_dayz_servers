@@ -2,6 +2,7 @@ import asyncio
 import logging
 import sys
 from datetime import datetime
+from pathlib import Path
 from distutils.command.config import config
 
 import discord
@@ -119,10 +120,14 @@ async def delete_pve_server_handle(server: ServerDTO, config: FromDishka[BotConf
 
 @bot.event
 async def on_ready():
+    if not broker.running:
+        await broker.start()
+    if not update_server_banners.is_running():
+        update_server_banners.start()
+    if not update_server_top.is_running():
+        update_server_top.start()
+    Path('/tmp/dayz-bot-ready').touch()
     logger.info('Bot started')
-    update_server_banners.start()
-    update_server_top.start()
-    await broker.start()
 
 
 @bot.event
