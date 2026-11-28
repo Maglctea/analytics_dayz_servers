@@ -76,7 +76,7 @@ services:
 
   grafana:
     profiles: [monitoring]
-    image: grafana/grafana
+    image: grafana/grafana:13.3.2
     ports:
       - 127.0.0.1:3000:3000
     environment:
@@ -88,6 +88,11 @@ services:
       - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
       - ./deploy/grafana/config/grafana.ini:/etc/grafana/grafana.ini:ro
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:3000/api/health"]
+      interval: 10s
+      timeout: 4s
+      retries: 12
 
   loki:
     profiles: [monitoring]
@@ -96,7 +101,9 @@ services:
       - 3100
     volumes:
       - ./deploy/loki/config.yaml:/etc/loki/config.yaml:ro
+      - loki-data:/loki
     command: -config.file=/etc/loki/config.yaml
+    restart: unless-stopped
 
   alloy:
       profiles: [monitoring]
@@ -113,3 +120,4 @@ services:
 volumes:
   postgresql-data:
   grafana-data:
+  loki-data:

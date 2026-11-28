@@ -23,9 +23,11 @@ GitHub Actions deploys `main` to the checkout at `COMPOSE_FOLDER_PATH` using
 `REMOTE_SERVER_HOST`, `REMOTE_SERVER_USERNAME`, `REMOTE_SERVER_HOST_KEY`
 and the `SERVER_SSH_PRIVATE_KEY` secret. The workflow builds the application
 image on the VPS and can also be run manually.
-The admin panel listens on VPS loopback; use `ssh -L 8100:127.0.0.1:8100 dayz`
-and open <http://localhost:8100>. Monitoring is available through the optional
-`monitoring` Compose profile.
+The admin panel and Grafana listen on VPS loopback. Use
+`ssh -N -L 8100:127.0.0.1:8100 -L 3000:127.0.0.1:3000 dayz` and open
+<http://localhost:8100> or <http://localhost:3000>. To enable monitoring on a
+deployment, set `COMPOSE_PROFILES=monitoring` and `GRAFANA_PASSWORD` in the
+server's `.env` before starting Compose.
 
 On a fresh database, restore existing Discord cards before starting the bot:
 
