@@ -25,17 +25,23 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Deploy to remote server
-        uses: appleboy/ssh-action@2ead5e36573f08b82fbfce1504f1a4b05a647c6f # v1.2.2
-        with:
-          host: ${{ env.REMOTE_SERVER_HOST }}
-          username: ${{ env.REMOTE_SERVER_USERNAME }}
-          key: ${{ secrets.SERVER_SSH_PRIVATE_KEY }}
-          fingerprint: ${{ vars.REMOTE_SERVER_FINGERPRINT }}
-          envs: COMPOSE_FOLDER_PATH,DEPLOY_SHA
-          command_timeout: 20m
-          script: |
+        env:
+          SERVER_SSH_PRIVATE_KEY: ${{ secrets.SERVER_SSH_PRIVATE_KEY }}
+          REMOTE_SERVER_HOST_KEY: ${{ vars.REMOTE_SERVER_HOST_KEY }}
+        run: |
+          set -eu
+          umask 077
+          ssh_dir=$(mktemp -d)
+          trap 'rm -f "$ssh_dir/key" "$ssh_dir/known_hosts"; rmdir "$ssh_dir"' EXIT
+          printf '%s\n' "$SERVER_SSH_PRIVATE_KEY" | tr -d '\r' > "$ssh_dir/key"
+          printf '%s %s\n' "$REMOTE_SERVER_HOST" "$REMOTE_SERVER_HOST_KEY" > "$ssh_dir/known_hosts"
+          ssh -T -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts" \
+            -o ConnectTimeout=20 "$REMOTE_SERVER_USERNAME@$REMOTE_SERVER_HOST" \
+            "$(printf 'bash -s -- %q %q' "$COMPOSE_FOLDER_PATH" "$DEPLOY_SHA")" <<'DEPLOY'
             set -eu
-            cd "$COMPOSE_FOLDER_PATH"
+            cd "$1"
+            DEPLOY_SHA=$2
             git fetch origin main
             if [ "$(git rev-parse origin/main)" != "$DEPLOY_SHA" ]; then
               echo "A newer main commit is queued; skipping $DEPLOY_SHA"
@@ -47,3 +53,4 @@ jobs:
             docker compose up --build --detach --wait --wait-timeout 180
             docker compose ps
             echo "Deployed $DEPLOY_SHA"
+          DEPLOY

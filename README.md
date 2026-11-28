@@ -20,7 +20,7 @@ docker compose up --build --detach --wait
 ```
 
 GitHub Actions deploys `main` to the checkout at `COMPOSE_FOLDER_PATH` using
-`REMOTE_SERVER_HOST`, `REMOTE_SERVER_USERNAME`, `REMOTE_SERVER_FINGERPRINT`
+`REMOTE_SERVER_HOST`, `REMOTE_SERVER_USERNAME`, `REMOTE_SERVER_HOST_KEY`
 and the `SERVER_SSH_PRIVATE_KEY` secret. The workflow can also be run manually.
 The admin panel listens on VPS loopback; use `ssh -L 8100:127.0.0.1:8100 dayz`
 and open <http://localhost:8100>. Monitoring is available through the optional
