@@ -150,11 +150,15 @@ async def steam_ports(http: aiohttp.ClientSession, address: str, semaphore: asyn
     return ports
 
 
-async def discover_port(server, registered: set[int], unique_endpoint: bool, semaphore: asyncio.Semaphore) -> int | None:
+async def discover_port(server, listing: dict[int, set[int]], unique_endpoint: bool,
+                        semaphore: asyncio.Semaphore) -> int | None:
     # A2S answers may belong to another game instance sharing the same address.
+    registered = listing.get(server.port, set())
     if len(registered) == 1 and unique_endpoint:
         return next(iter(registered))
-    candidates = dict.fromkeys((*sorted(registered), server.port, server.port + 1, server.port + 2,
+    # Older cards can contain an outdated game port; require a name match in that case.
+    catalog_ports = set().union(*listing.values())
+    candidates = dict.fromkeys((*sorted(catalog_ports), server.port, server.port + 1, server.port + 2,
                                 server.port + 3, 2303, 2305, 27016, 27015))
     expected = normalized_name(server.name)
     async with semaphore:
@@ -166,7 +170,9 @@ async def discover_port(server, registered: set[int], unique_endpoint: bool, sem
                 info = await asyncio.to_thread(a2s.info, (server.address, port), timeout=1.5)
             except (TimeoutError, OSError, a2s.BrokenMessageError, a2s.BufferExhaustedError, ValueError):
                 continue
-            if normalized_name(info.server_name) == expected:
+            if (isinstance(info, a2s.SourceInfo)
+                    and (info.game_id == DAYZ_APP_ID or info.folder.casefold() == 'dayz')
+                    and normalized_name(info.server_name) == expected):
                 matches.append(port)
         return matches[0] if len(matches) == 1 else None
 
@@ -183,7 +189,7 @@ async def discover_ports(session_factory) -> None:
                                                               for address in addresses))))
     game_endpoints = Counter((row.address, row.port) for row in rows)
     ports = await asyncio.gather(*(
-        discover_port(row, listings.get(row.address, {}).get(row.port, set()),
+        discover_port(row, listings.get(row.address, {}),
                       game_endpoints[row.address, row.port] == 1, semaphore)
         for row in pending
     ))
