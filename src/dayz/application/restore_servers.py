@@ -131,7 +131,7 @@ async def discover_port(server, semaphore: asyncio.Semaphore) -> int | None:
             if not 1 <= port <= 65535:
                 continue
             try:
-                info = await a2s.ainfo((server.address, port), timeout=1.5)
+                info = await asyncio.to_thread(a2s.info, (server.address, port), timeout=1.5)
             except (TimeoutError, OSError, a2s.BrokenMessageError, a2s.BufferExhaustedError, ValueError):
                 continue
             if normalized_name(info.server_name) == expected:
