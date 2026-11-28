@@ -2,17 +2,25 @@
 
 import argparse
 import asyncio
+import ipaddress
+import logging
 import re
+import unicodedata
 from collections import Counter
 from urllib.parse import urlsplit
 
 import a2s
+import aiohttp
 import discord
 from sqlalchemy import select, text
 
 from dayz.config import BotConfig, DBConfig
 from dayz.infrastructure.db.core import create_engine, create_session_factory
 from dayz.infrastructure.db.models.server import PVEServer, PVPServer
+
+STEAM_SERVER_LOOKUP = 'https://api.steampowered.com/ISteamApps/GetServersAtAddress/v0001/'
+DAYZ_APP_ID = 221100
+logger = logging.getLogger(__name__)
 
 
 def parse_invite(url: str) -> str:
@@ -118,12 +126,36 @@ async def import_cards(session_factory, batches: dict) -> None:
 
 
 def normalized_name(name: str) -> str:
-    return re.sub(r'[^\w]+', '', name.casefold())
+    return re.sub(r'[^\w]+', '', unicodedata.normalize('NFKC', name).casefold())
 
 
-async def discover_port(server, semaphore: asyncio.Semaphore) -> int | None:
+async def steam_ports(http: aiohttp.ClientSession, address: str, semaphore: asyncio.Semaphore) -> dict[int, set[int]]:
+    async with semaphore:
+        try:
+            async with http.get(STEAM_SERVER_LOOKUP, params={'addr': address}) as response:
+                response.raise_for_status()
+                servers = (await response.json(content_type=None)).get('response', {}).get('servers', [])
+        except (aiohttp.ClientError, TimeoutError, ValueError) as exc:
+            logger.warning('Steam lookup failed for %s: %s', address, exc)
+            return {}
+
+    ports: dict[int, set[int]] = {}
+    for server in servers:
+        if server.get('appid') != DAYZ_APP_ID:
+            continue
+        game_port = server.get('gameport')
+        host, _, port = server.get('addr', '').rpartition(':')
+        if game_port and host == address and port.isascii() and port.isdecimal() and 1 <= int(port) <= 65535:
+            ports.setdefault(game_port, set()).add(int(port))
+    return ports
+
+
+async def discover_port(server, registered: set[int], unique_endpoint: bool, semaphore: asyncio.Semaphore) -> int | None:
     # A2S answers may belong to another game instance sharing the same address.
-    candidates = dict.fromkeys((server.port, server.port + 1, server.port + 2, server.port + 3, 2305, 27016, 27015))
+    if len(registered) == 1 and unique_endpoint:
+        return next(iter(registered))
+    candidates = dict.fromkeys((*sorted(registered), server.port, server.port + 1, server.port + 2,
+                                server.port + 3, 2303, 2305, 27016, 27015))
     expected = normalized_name(server.name)
     async with semaphore:
         matches = []
@@ -141,22 +173,44 @@ async def discover_port(server, semaphore: asyncio.Semaphore) -> int | None:
 
 async def discover_ports(session_factory) -> None:
     semaphore = asyncio.Semaphore(8)
-    for model in (PVPServer, PVEServer):
-        async with session_factory() as session:
-            servers = (await session.scalars(select(model).where(
-                model.query_port.is_(None), model.address.is_not(None), model.port.is_not(None)
-            ))).all()
-        ports = await asyncio.gather(*(discover_port(server, semaphore) for server in servers))
-        async with session_factory.begin() as session:
-            for server, port in zip(servers, ports):
-                if port is None:
-                    print(f'{model.__tablename__}: no unique query port for {server.name}', flush=True)
-                    continue
-                row = await session.get(model, server.id, with_for_update=True)
-                if (row and row.query_port is None and
-                        (row.name, row.address, row.port) == (server.name, server.address, server.port)):
-                    row.query_port = port
-                    print(f'{model.__tablename__}: {server.name} query_port={port}', flush=True)
+    models = (PVPServer, PVEServer)
+    async with session_factory() as session:
+        rows = [row for model in models for row in (await session.scalars(select(model))).all()]
+    pending = [row for row in rows if row.query_port is None and row.address and row.port]
+    addresses = sorted({row.address for row in pending if is_ip_address(row.address)})
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=12)) as http:
+        listings = dict(zip(addresses, await asyncio.gather(*(steam_ports(http, address, semaphore)
+                                                              for address in addresses))))
+    game_endpoints = Counter((row.address, row.port) for row in rows)
+    ports = await asyncio.gather(*(
+        discover_port(row, listings.get(row.address, {}).get(row.port, set()),
+                      game_endpoints[row.address, row.port] == 1, semaphore)
+        for row in pending
+    ))
+    candidates = Counter((row.address, port) for row, port in zip(pending, ports) if port is not None)
+    async with session_factory.begin() as session:
+        await session.execute(text('LOCK TABLE pvp_servers, pve_servers IN SHARE ROW EXCLUSIVE MODE'))
+        current = [row for model in models for row in (await session.scalars(select(model))).all()]
+        by_id = {(type(row), row.id): row for row in current}
+        occupied = {(row.address, row.query_port) for row in current if row.query_port is not None}
+        for server, port in zip(pending, ports):
+            endpoint = (server.address, port)
+            if port is None or endpoint in occupied or candidates[endpoint] != 1:
+                print(f'{server.__tablename__}: no unique query port for {server.name}', flush=True)
+                continue
+            row = by_id.get((type(server), server.id))
+            if (row and row.query_port is None and
+                    (row.name, row.address, row.port) == (server.name, server.address, server.port)):
+                row.query_port = port
+                print(f'{server.__tablename__}: {server.name} query_port={port}', flush=True)
+
+
+def is_ip_address(address: str) -> bool:
+    try:
+        ipaddress.ip_address(address)
+    except ValueError:
+        return False
+    return True
 
 
 async def main(action: str) -> None:

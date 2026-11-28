@@ -40,8 +40,9 @@ docker compose up --build --detach --wait
 ```
 
 `import` preserves existing message and forum IDs; it is safe to rerun. The
-port lookup checks common DayZ A2S ports for cards without a confirmed query
-port. Cards with no unique match stay in the database without live status.
+port lookup uses Steam's DayZ listings to match game addresses and ports, and
+checks common A2S ports when the listing is missing or ambiguous. Cards with no
+unique match stay in the database without live status.
 
 ## Contacts
 <hr/>
