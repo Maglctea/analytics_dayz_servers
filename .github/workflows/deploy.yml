@@ -52,11 +52,16 @@ jobs:
             git merge --ff-only "$DEPLOY_SHA"
             test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
             docker compose config --quiet
+            previous_image=$(docker image inspect dayz-app:production --format '{{.Id}}' 2>/dev/null || true)
             # This VPS has stalled during BuildKit builds; the local Docker builder is verified here.
             timeout 300 env DOCKER_BUILDKIT=0 docker build -t "dayz-app:$DEPLOY_SHA" -f deploy/app/Dockerfile .
             docker tag "dayz-app:$DEPLOY_SHA" dayz-app:production
-            docker compose up --no-build --detach --wait --wait-timeout 180
+            timeout 240 docker compose up --pull never --no-build --detach --wait --wait-timeout 180
             docker compose ps
             echo "Deployed $DEPLOY_SHA"
             docker image rm "dayz-app:$DEPLOY_SHA"
+            current_image=$(docker image inspect dayz-app:production --format '{{.Id}}')
+            if [ -n "$previous_image" ] && [ "$previous_image" != "$current_image" ]; then
+              docker image rm "$previous_image" || true
+            fi
           DEPLOY
