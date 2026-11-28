@@ -154,8 +154,6 @@ async def discover_port(server, listing: dict[int, set[int]], unique_endpoint: b
                         semaphore: asyncio.Semaphore) -> int | None:
     # A2S answers may belong to another game instance sharing the same address.
     registered = listing.get(server.port, set())
-    if len(registered) == 1 and unique_endpoint:
-        return next(iter(registered))
     # Older cards can contain an outdated game port; require a name match in that case.
     catalog_ports = set().union(*listing.values())
     candidates = dict.fromkeys((*sorted(catalog_ports), server.port, server.port + 1, server.port + 2,
@@ -170,10 +168,16 @@ async def discover_port(server, listing: dict[int, set[int]], unique_endpoint: b
                 info = await asyncio.to_thread(a2s.info, (server.address, port), timeout=1.5)
             except (TimeoutError, OSError, a2s.BrokenMessageError, a2s.BufferExhaustedError, ValueError):
                 continue
-            if (isinstance(info, a2s.SourceInfo)
-                    and (info.game_id == DAYZ_APP_ID or info.folder.casefold() == 'dayz')
-                    and normalized_name(info.server_name) == expected):
+            if not isinstance(info, a2s.SourceInfo) or not (
+                    info.game_id == DAYZ_APP_ID or info.folder.casefold() == 'dayz'):
+                continue
+            invite_codes = re.findall(r'(?:discord\.gg/|discord\.com/invite/)([\w-]+)', info.server_name, re.I)
+            if normalized_name(info.server_name) == expected or (
+                    unique_endpoint and port in registered and server.invite_code in invite_codes):
                 matches.append(port)
+            elif unique_endpoint and port in registered:
+                logger.warning('Check Steam listing for %s: A2S name is %r, query port %s',
+                               server.name, info.server_name, port)
         return matches[0] if len(matches) == 1 else None
 
 
