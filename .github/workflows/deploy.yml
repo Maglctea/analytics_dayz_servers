@@ -6,8 +6,7 @@ on:
       - main
   workflow_dispatch:
 
-permissions:
-  contents: read
+permissions: {}
 
 concurrency:
   group: dayz-production
@@ -25,13 +24,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
-        with:
-          persist-credentials: false
-
-      - name: Build application image
-        run: docker build -t "dayz-app:$DEPLOY_SHA" -f deploy/app/Dockerfile .
-
       - name: Deploy to remote server
         env:
           SERVER_SSH_PRIVATE_KEY: ${{ secrets.SERVER_SSH_PRIVATE_KEY }}
@@ -45,8 +37,8 @@ jobs:
           printf '%s %s\n' "$REMOTE_SERVER_HOST" "$REMOTE_SERVER_HOST_KEY" > "$ssh_dir/known_hosts"
           remote=(ssh -T -i "$ssh_dir/key" -o BatchMode=yes -o IdentitiesOnly=yes
             -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$ssh_dir/known_hosts"
-            -o ConnectTimeout=20 "$REMOTE_SERVER_USERNAME@$REMOTE_SERVER_HOST")
-          docker save "dayz-app:$DEPLOY_SHA" | gzip -1 | "${remote[@]}" docker load
+            -o ConnectTimeout=20 -o ServerAliveInterval=15 -o ServerAliveCountMax=4
+            "$REMOTE_SERVER_USERNAME@$REMOTE_SERVER_HOST")
           "${remote[@]}" \
             "$(printf 'bash -s -- %q %q' "$COMPOSE_FOLDER_PATH" "$DEPLOY_SHA")" <<'DEPLOY'
             set -eu
@@ -60,6 +52,8 @@ jobs:
             git merge --ff-only "$DEPLOY_SHA"
             test "$(git rev-parse HEAD)" = "$DEPLOY_SHA"
             docker compose config --quiet
+            # This VPS has stalled during BuildKit builds; the local Docker builder is verified here.
+            timeout 300 env DOCKER_BUILDKIT=0 docker build -t "dayz-app:$DEPLOY_SHA" -f deploy/app/Dockerfile .
             docker tag "dayz-app:$DEPLOY_SHA" dayz-app:production
             docker compose up --no-build --detach --wait --wait-timeout 180
             docker compose ps
