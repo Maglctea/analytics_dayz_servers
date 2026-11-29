@@ -36,6 +36,10 @@ For this deployment, set `COMPOSE_PROFILES=monitoring`, `GRAFANA_PASSWORD`,
 `GRAFANA_ROOT_URL=https://159.194.236.29/grafana/`, `API_SECURE_COOKIES=true`,
 and `API_FORWARDED_ALLOW_IPS` (the Compose network gateway IP) in the VPS `.env`.
 
+PostgreSQL listens on host loopback by default. Set
+`POSTGRES_BIND_ADDRESS=0.0.0.0` in the VPS `.env` to publish port 5432 on all
+IPv4 interfaces. The current PostgreSQL configuration does not enable TLS.
+
 On a fresh database, restore existing Discord cards before starting the bot:
 
 ```bash
